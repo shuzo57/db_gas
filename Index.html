@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ja">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>App-like Map with Info Panel</title>
+
+        <!-- Leaflet（APIキー不要）-->
+        <link
+            rel="stylesheet"
+            href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+            integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+            crossorigin />
+        <script
+            src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+            integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+            crossorigin></script>
+
+        <style>
+    :root {
+      --surface: #ffffff;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #6b7280;
+      --accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%; margin: 0; color: var(--text); background: #f3f4f6;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Noto Sans, 'Hiragino Kaku Gothic ProN', Meiryo, Arial, sans-serif;
+    }
+    .wrap { max-width: 920px; margin: 24px auto; padding: 0 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.06);
+      overflow: hidden;
+    }
+    .card-header {
+      padding: 14px 16px; border-bottom: 1px solid var(--border);
+      display:flex; align-items:center; gap:10px;
+      background: linear-gradient(#ffffff, #fbfbfb);
+    }
+    .dot { width:10px; height:10px; border-radius:50%; background:#f43f5e; box-shadow: 18px 0 0 #f59e0b, 36px 0 0 #22c55e; }
+    .title { font-weight: 700; }
+    .sub { color: var(--muted); font-size: 12px; }
+
+    /* 窓っぽい地図エリア */
+    .window {
+      border-radius: 14px; margin: 16px; overflow: hidden; border: 1px solid var(--border);
+    }
+    #map { width: 100%; height: 56vh; }
+
+    /* 下部情報パネル */
+    .panel {
+      border-top: 1px solid var(--border);
+      padding: 14px 16px;
+      display: grid; gap: 10px;
+    }
+    .row { display: grid; grid-template-columns: 120px 1fr; gap: 10px; align-items: start; }
+    .label { color: var(--muted); font-size: 12px; }
+    .value a { color: var(--accent); text-decoration: none; }
+    .value a:hover { text-decoration: underline; }
+
+    .chips { display:flex; gap:8px; flex-wrap: wrap; }
+    .chip { border:1px solid var(--border); padding:4px 8px; border-radius:999px; font-size:12px; background:#fff; }
+
+    @media (max-width: 560px) {
+      .row { grid-template-columns: 1fr; }
+      #map { height: 50vh; }
+    }
+  </style>
+    </head>
+    <body>
+        <div class="wrap">
+            <div class="card">
+                <div class="card-header">
+                    <div class="dot" aria-hidden="true"></div>
+                    <div>
+                        <div class="title">エリア表示（窓 UI）</div>
+                        <div class="sub">ポリゴン中央にピン。クリックで下のパネル更新</div>
+                    </div>
+                </div>
+
+                <div class="window">
+                    <div id="map"></div>
+                </div>
+
+                <div class="panel" id="infoPanel">
+                    <div class="row">
+                        <div class="label">地域名</div>
+                        <div class="value" id="v-name">（未選択）</div>
+                    </div>
+                    <div class="row">
+                        <div class="label">説明</div>
+                        <div class="value"
+                            id="v-desc">ポリゴンまたはピンをクリックすると情報が表示されます。</div>
+                    </div>
+                    <div class="row">
+                        <div class="label">店舗</div>
+                        <div class="value" id="v-store">—</div>
+                    </div>
+                    <div class="row">
+                        <div class="label">タグ</div>
+                        <div class="value chips" id="v-tags"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <script>
+    // ========== 地図初期化 ==========
+    const map = L.map('map', { zoomControl: true }).setView([35.681236, 139.767125], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+
+    // ========== デモ用：1つのエリア（東京駅周辺の三角形） ==========
+    const area = {
+      name: '東京駅エリア（サンプル）',
+      desc: '東京駅丸の内〜八重洲にかかる架空の商圏例です。',
+      tags: ['商業','観光','アクセス良好'],
+      polygon: [
+        [35.6820, 139.7660],
+        [35.6840, 139.7700],
+        [35.6800, 139.7720]
+      ],
+      // 「店舗情報」例（実プロジェクトではSpreadsheetやGASから取得に置き換え可）
+      store: {
+        name: 'サンプルカフェ 東京駅前店',
+        hours: '平日 8:00–20:00 / 土日 9:00–19:00',
+        address: '東京都千代田区丸の内1-9-1 付近',
+        url: 'https://example.com/shop'
+      }
+    };
+
+    // ========== 幾何のユーティリティ：ポリゴン重心 ==========
+    // 面積加重の重心（Shoelace）を緯度経度（lat,lng）で近似計算
+    function polygonCentroid(latlngs) {
+      // 小さな範囲前提で平面近似（x=lng, y=lat）
+      let area = 0, cx = 0, cy = 0;
+      for (let i = 0, j = latlngs.length - 1; i < latlngs.length; j = i++) {
+        const [y1, x1] = latlngs[j]; // y=lat, x=lng
+        const [y2, x2] = latlngs[i];
+        const a = x1 * y2 - x2 * y1;
+        area += a;
+        cx += (x1 + x2) * a;
+        cy += (y1 + y2) * a;
+      }
+      area *= 0.5;
+      if (Math.abs(area) < 1e-12) {
+        // 退避：面積が極小ならバウンディングボックス中心
+        const b = L.polygon(latlngs).getBounds().getCenter();
+        return [b.lat, b.lng];
+      }
+      const Cx = cx / (6 * area);
+      const Cy = cy / (6 * area);
+      return [Cy, Cx]; // [lat, lng]
+    }
+
+    // ========== 描画 ==========
+    // ポリゴン（塗りつぶし）
+    const polygon = L.polygon(area.polygon, {
+      color: '#374151', weight: 1,
+      fillColor: '#4C9EE3', fillOpacity: 0.55
+    }).addTo(map);
+
+    // 重心（中心）にマーカー
+    const centerLatLng = polygonCentroid(area.polygon);
+    const marker = L.marker(centerLatLng).addTo(map);
+
+    // ポップアップ（両方に）
+    const popupHtml = `
+      <strong>${escapeHtml(area.name)}</strong><br>
+      ${escapeHtml(area.store.name)}
+    `;
+    polygon.bindPopup(popupHtml);
+    marker.bindPopup(popupHtml);
+
+    // 初期ビュー調整
+    map.fitBounds(polygon.getBounds().pad(0.25));
+
+    // ========== 事件: クリック or ポップアップで下部パネル更新 ==========
+    function renderInfo(a) {
+      setText('v-name', a.name);
+      setText('v-desc', a.desc);
+      const storeHtml = `
+        <div><strong>${escapeHtml(a.store.name)}</strong></div>
+        <div>${escapeHtml(a.store.address)}</div>
+        <div>${escapeHtml(a.store.hours)}</div>
+        <div><a href="${a.store.url}" target="_blank" rel="noopener">店舗ページ</a></div>
+      `;
+      document.getElementById('v-store').innerHTML = storeHtml;
+
+      const tagsEl = document.getElementById('v-tags');
+      tagsEl.innerHTML = '';
+      (a.tags || []).forEach(t => {
+        const span = document.createElement('span');
+        span.className = 'chip';
+        span.textContent = t;
+        tagsEl.appendChild(span);
+      });
+    }
+
+    polygon.on('click', () => {
+      renderInfo(area);
+      // クリックで軽くハイライト
+      polygon.setStyle({ weight: 2, color: '#111827', fillOpacity: 0.65 });
+      setTimeout(() => polygon.setStyle({ weight: 1, color: '#374151', fillOpacity: 0.55 }), 500);
+    });
+
+    marker.on('click', () => {
+      renderInfo(area);
+    });
+
+    // 便利：ホバー強調
+    polygon.on('mouseover', e => e.target.setStyle({ weight: 2, color: '#111827', fillOpacity: 0.65 }));
+    polygon.on('mouseout',  e => e.target.setStyle({ weight: 1, color: '#374151', fillOpacity: 0.55 }));
+
+    // 初期表示（空欄が寂しければ最初から出してもOK）
+    // renderInfo(area);
+
+    // ========== ユーティリティ ==========
+    function setText(id, text) {
+      document.getElementById(id).textContent = text ?? '';
+    }
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+    }
+  </script>
+    </body>
+</html>
